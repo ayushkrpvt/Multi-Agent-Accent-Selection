@@ -290,11 +290,25 @@ OLLAMA_BASE_URL = os.getenv(
 # Deterministic outputs for agents.
 OLLAMA_TEMPERATURE = 0.0
 
-# Reduced context size to prevent memory issues.
+# Context window in tokens. The Agent 3 prompt plus a transcript needs
+# roughly 2,000-5,000 tokens. With the old value of 2048, Ollama silently
+# dropped the start of the prompt (the instructions), which is why Agent 3
+# sometimes ignored its rules or returned broken JSON.
+# 8192 uses about 1 GB extra RAM with llama3.2 (3B). Lower to 4096 only if
+# the laptop runs out of memory.
 OLLAMA_NUM_CTX = int(
     os.getenv(
         "OLLAMA_NUM_CTX",
-        "2048",
+        "8192",
+    )
+)
+
+# How many times an agent re-asks Ollama when the reply does not match
+# its schema. Each retry tells the model what was wrong.
+OLLAMA_MAX_RETRIES = int(
+    os.getenv(
+        "OLLAMA_MAX_RETRIES",
+        "2",
     )
 )
 
@@ -308,6 +322,26 @@ OLLAMA_REQUEST_TIMEOUT_SECONDS = int(
 
 # Agent 3 requires more text than Agent 2's basic speech validation.
 MINIMUM_LINGUISTIC_ANALYSIS_WORDS = 15
+
+# Long transcripts are cut to this many words before being sent to the
+# LLM (the deterministic lexicon scan still uses the full transcript).
+MAXIMUM_LINGUISTIC_LLM_WORDS = int(
+    os.getenv(
+        "MAXIMUM_LINGUISTIC_LLM_WORDS",
+        "900",
+    )
+)
+
+# Single words in REGIONAL_LEXICON that also have an everyday meaning in
+# every variety ("line", "mate", "grand" ...). A match on one of these is
+# only a weak clue.
+AMBIGUOUS_LEXICON_TERMS: Set[str] = {
+    "flat", "lift", "boot", "bonnet", "holiday", "line", "trunk", "hood",
+    "trash", "cookie", "football", "highway", "mate", "grand", "press",
+    "robot", "dairy", "just now", "underground", "chemist", "subway",
+    "truck", "vacation", "apartment", "elevator", "queue", "biscuit",
+    "rubbish", "order for", "togs", "now now", "thongs", "footpath",
+}
 
 SUPPORTED_LINGUISTIC_VARIETIES: List[str] = [
     "American English",
@@ -450,6 +484,85 @@ ACCENT_MODEL_DEVICE = os.getenv(
     "cpu",
 )
 
+# Local SpeechBrain model folder (must contain hyperparams.yaml,
+# embedding_model.ckpt, classifier.ckpt and accent_encoder.txt).
+ACCENT_MODEL_PATH = Path(
+    os.getenv(
+        "ACCENT_MODEL_PATH",
+        str(MODELS_DIR / "accent_ecapa"),
+    )
+)
+
+# Folder where SpeechBrain copies the model files when loading.
+ACCENT_MODEL_SAVEDIR = PROJECT_ROOT / "tmp_accent_model"
+
+# The CommonAccent ECAPA model outputs cosine similarities (-1..1), not
+# probabilities. Agent 4 converts them with softmax(scale * cosine).
+# The model was trained with scale 30, but that saturates (a 0.58 vs 0.32
+# cosine gives 100%), so a softer scale of 10 is used for readable
+# confidence values. These are model-derived, NOT calibrated probabilities.
+ACCENT_SOFTMAX_SCALE = float(
+    os.getenv(
+        "ACCENT_SOFTMAX_SCALE",
+        "10",
+    )
+)
+
+# Segment-level analysis: the speech is cut into windows of this length
+# and each window is classified separately to measure consistency.
+ACCENT_SEGMENT_SECONDS = 8.0
+ACCENT_MAX_SEGMENTS = 12
+
+# Readable names for the 16 CommonAccent labels.
+ACCENT_DISPLAY_NAMES: Dict[str, str] = {
+    "us": "American (US)",
+    "england": "English (England)",
+    "scotland": "Scottish",
+    "wales": "Welsh",
+    "ireland": "Irish",
+    "canada": "Canadian",
+    "australia": "Australian",
+    "newzealand": "New Zealand",
+    "indian": "Indian",
+    "african": "Southern African",
+    "malaysia": "Malaysian",
+    "singapore": "Singaporean",
+    "philippines": "Filipino",
+    "hongkong": "Hong Kong",
+    "bermuda": "Bermudian",
+    "southatlandtic": "South Atlantic",
+}
+
+# Which English variety (used by Agent 3) each accent label belongs to.
+# Used to check whether linguistic clues agree with the acoustic model.
+ACCENT_TO_VARIETY: Dict[str, str] = {
+    "us": "American English",
+    "england": "British English",
+    "scotland": "British English",
+    "wales": "British English",
+    "ireland": "Irish English",
+    "canada": "Canadian English",
+    "australia": "Australian English",
+    "newzealand": "New Zealand English",
+    "indian": "Indian English",
+    "african": "South African English",
+}
+
+
+def accent_display_name(label: Optional[str]) -> str:
+    """Return a readable accent name for a model label."""
+
+    if not label:
+        return "N/A"
+
+    key = str(label).strip().lower()
+
+    return ACCENT_DISPLAY_NAMES.get(
+        key,
+        str(label).replace("_", " ").title(),
+    )
+
+
 # Minimum actual speech duration required for classification.
 MINIMUM_ACCENT_SPEECH_SECONDS = 10.0
 
@@ -460,8 +573,12 @@ RECOMMENDED_ACCENT_SPEECH_SECONDS = 30.0
 # this threshold.
 MINIMUM_ACCENT_CONFIDENCE = 0.60
 
-# Difference required between the highest and second-highest scores.
+# Difference required between the highest and second-highest
+# probabilities.
 MINIMUM_ACCENT_SCORE_MARGIN = 0.15
+
+# Share of speech segments that must agree with the overall prediction.
+MINIMUM_SEGMENT_AGREEMENT = 0.60
 
 # The initial Agent 4 implementation should process a single speaker.
 REQUIRE_SINGLE_SPEAKER = True

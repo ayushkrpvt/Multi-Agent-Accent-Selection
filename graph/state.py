@@ -156,6 +156,9 @@ class WorkflowState(TypedDict, total=False):
 
     final_report: Optional[str]
 
+    # Structured report used for the Markdown view and the PDF export.
+    report_data: Dict[str, Any]
+
     reporting_status: Optional[str]
 
     reporting_error: Optional[str]
@@ -173,3 +176,10 @@ class WorkflowState(TypedDict, total=False):
     errors: List[str]
 
     trace: List[Dict[str, Any]]
+
+    # Exactly what each agent returned, keyed by agent name (for the UI).
+    agent_outputs: Dict[str, Any]
+
+    started_at: Optional[str]
+
+    finished_at: Optional[str]

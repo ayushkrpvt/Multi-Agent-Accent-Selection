@@ -9,7 +9,7 @@ langchain-ollama>=0.2.0,<1.0.0
 # --------------------------------------------------
 # Web application
 # --------------------------------------------------
-streamlit>=1.40.0,<2.0.0
+streamlit>=1.48.0,<2.0.0
 
 # --------------------------------------------------
 # Configuration and structured validation
@@ -46,6 +46,8 @@ scikit-learn>=1.5.0,<2.0.0
 # Speech-to-text
 # --------------------------------------------------
 faster-whisper>=1.1.0,<2.0.0
+# PyAV 16+ removed an argument faster-whisper still uses
+av>=11.0,<16.0
 
 # --------------------------------------------------
 # Accent classification

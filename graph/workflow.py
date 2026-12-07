@@ -1,72 +1,42 @@
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from langgraph.graph import END, START, StateGraph
 
-from agents.linguistic_analysis_agent import (
-    linguistic_analysis_agent,
-)
-from agents.accent_classification_agent import (
-    accent_classification_agent,
-)
-from agents.speech_to_text_agent import (
-    speech_to_text_agent,
-)
-from agents.video_processing_agent import (
-    video_processing_agent,
-)
-from agents.accent_classification_agent import (
-    accent_classification_agent,
-)
-from agents.validation_agent import (
-    validation_agent,
-)
-from agents.reporting_agent import (
-    reporting_agent,
-)
+from agents.accent_classification_agent import accent_classification_agent
+from agents.linguistic_analysis_agent import linguistic_analysis_agent
+from agents.reporting_agent import reporting_agent
+from agents.speech_to_text_agent import speech_to_text_agent
+from agents.validation_agent import validation_agent
+from agents.video_processing_agent import video_processing_agent
 from graph.state import WorkflowState
 
+# Node name -> (agent name, readable label). Order = execution order.
+AGENT_STEPS: List[Tuple[str, str, str]] = [
+    ("video_processing", "video_processing_agent", "Agent 1 · Video Processing"),
+    ("speech_to_text", "speech_to_text_agent", "Agent 2 · Speech-to-Text"),
+    ("linguistic_analysis", "linguistic_analysis_agent", "Agent 3 · Linguistic Analysis"),
+    ("accent_classification", "accent_classification_agent", "Agent 4 · Accent Classification"),
+    ("validation", "validation_agent", "Agent 5 · Validation"),
+    ("reporting", "reporting_agent", "Agent 6 · Reporting"),
+]
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
 
 # =============================================================================
-# Shared workflow helpers
+# Shared helpers
 # =============================================================================
 
-def _trace_entry(
-    agent: str,
-    status: str,
-    message: str,
-) -> Dict[str, str]:
-    """
-    Create one workflow trace entry.
-    """
-
-    return {
-        "agent": agent,
-        "status": status,
-        "message": message,
-        "timestamp": datetime.now(
-            timezone.utc
-        ).isoformat(),
-    }
-
-
-def _append_error(
-    state: WorkflowState,
-    error: Optional[str],
-) -> List[str]:
-    """
-    Append an error without adding duplicate messages.
-    """
-
-    errors = list(
-        state.get("errors", [])
-    )
-
+def _append_error(state: WorkflowState, error: Optional[str]) -> List[str]:
+    errors = list(state.get("errors", []))
     if error and error not in errors:
         errors.append(error)
-
     return errors
 
 
@@ -76,906 +46,351 @@ def _merge_trace(
     agent: str,
     status: str,
     message: str,
+    duration: float,
+    summary: str = "",
 ) -> List[Dict[str, Any]]:
-    """
-    Preserve existing trace entries and append one node-level event.
+    """Keep existing trace entries, add the agent's own entries and one node entry."""
 
-    If an agent already returned trace entries, those entries are also
-    retained without duplicating entries already present in state.
-    """
+    trace = list(state.get("trace", []))
 
-    existing_trace = list(
-        state.get("trace", [])
+    for entry in update.get("trace", []) or []:
+        if isinstance(entry, dict) and entry not in trace:
+            trace.append(entry)
+
+    trace.append(
+        {
+            "agent": agent,
+            "status": status,
+            "message": message,
+            "summary": summary,
+            "duration_seconds": round(duration, 2),
+            "timestamp": _now(),
+            "node_result": True,
+        }
     )
-
-    returned_trace = update.get(
-        "trace",
-        [],
-    )
-
-    if isinstance(returned_trace, list):
-        for entry in returned_trace:
-            if (
-                isinstance(entry, dict)
-                and entry not in existing_trace
-            ):
-                existing_trace.append(entry)
-
-    node_entry = _trace_entry(
-        agent=agent,
-        status=status,
-        message=message,
-    )
-
-    existing_trace.append(node_entry)
-
-    return existing_trace
+    return trace
 
 
-# =============================================================================
-# Agent 1 wrapper
-# =============================================================================
+def _record_output(state: WorkflowState, agent: str, update: Dict[str, Any]) -> Dict[str, Any]:
+    outputs = dict(state.get("agent_outputs", {}))
+    outputs[agent] = {k: v for k, v in update.items() if k != "trace"}
+    return outputs
 
-def _run_video_processing(
+
+def _finish(
     state: WorkflowState,
+    update: Dict[str, Any],
+    *,
+    agent: str,
+    status: str,
+    error: Optional[str],
+    workflow_status: str,
+    started: float,
+    success_message: str,
+    summary: str = "",
+    extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """
-    Execute Agent 1 and map its result into WorkflowState.
-    """
-
-    update = video_processing_agent(
-        dict(state)
+    duration = time.perf_counter() - started
+    result: Dict[str, Any] = {
+        **update,
+        **(extra or {}),
+        "current_agent": agent,
+        "workflow_status": workflow_status,
+        "workflow_error": error if workflow_status in ("failed", "stopped") else None,
+        "errors": _append_error(state, error),
+        "agent_outputs": _record_output(state, agent, update),
+    }
+    result["trace"] = _merge_trace(
+        state, update, agent, status, error or success_message, duration, summary
     )
+    return result
 
-    video_result = update.get(
-        "video_processing",
-        {},
-    )
 
+# =============================================================================
+# Agent 1 wrapper (unchanged mapping logic)
+# =============================================================================
+
+def _run_video_processing(state: WorkflowState) -> Dict[str, Any]:
+    started = time.perf_counter()
+    update = video_processing_agent(dict(state))
+
+    video_result = update.get("video_processing", {})
     if not isinstance(video_result, dict):
         video_result = {}
 
-    status = (
-        update.get("video_processing_status")
-        or video_result.get("status")
-        or "failed"
-    )
+    status = update.get("video_processing_status") or video_result.get("status") or "failed"
+    error = update.get("video_processing_error") or video_result.get("error_message")
 
-    error = (
-        update.get("video_processing_error")
-        or video_result.get("error_message")
-    )
+    def pick(state_key: str, result_key: str):
+        value = update.get(state_key)
+        return value if value is not None else video_result.get(result_key)
 
-    audio_path = (
-        update.get("audio_path")
-        or video_result.get("audio_path")
-    )
-
-    media_path = (
-        update.get("media_path")
-        or video_result.get("media_path")
-    )
-
-    workflow_update: Dict[str, Any] = {
-        **update,
-
+    extra = {
         "video_processing_status": status,
         "video_processing_error": error,
-
-        "source_type": (
-            update.get("source_type")
-            or video_result.get("source_type")
-        ),
-
-        "original_url": (
-            update.get("original_url")
-            or video_result.get("original_url")
-            or state.get("video_url")
-        ),
-
-        "video_title": (
-            update.get("video_title")
-            or video_result.get("title")
-        ),
-
-        "video_uploader": (
-            update.get("video_uploader")
-            or video_result.get("uploader")
-        ),
-
-        "media_path": media_path,
-        "audio_path": audio_path,
-
-        "audio_duration_seconds": (
-            update.get("audio_duration_seconds")
-            if update.get(
-                "audio_duration_seconds"
-            ) is not None
-            else video_result.get(
-                "duration_seconds"
-            )
-        ),
-
-        "audio_sample_rate": (
-            update.get("audio_sample_rate")
-            if update.get(
-                "audio_sample_rate"
-            ) is not None
-            else video_result.get("sample_rate")
-        ),
-
-        "audio_channels": (
-            update.get("audio_channels")
-            if update.get(
-                "audio_channels"
-            ) is not None
-            else video_result.get("channels")
-        ),
-
-        "audio_file_size_bytes": (
-            update.get(
-                "audio_file_size_bytes"
-            )
-            if update.get(
-                "audio_file_size_bytes"
-            ) is not None
-            else video_result.get(
-                "file_size_bytes"
-            )
-        ),
-
-        "current_agent": (
-            "video_processing_agent"
-        ),
-
-        "workflow_status": (
-            "running"
-            if status == "success"
-            else "failed"
-        ),
-
-        "workflow_error": (
-            None
-            if status == "success"
-            else error
-        ),
+        "source_type": update.get("source_type") or video_result.get("source_type"),
+        "original_url": update.get("original_url")
+        or video_result.get("original_url")
+        or state.get("video_url"),
+        "video_title": update.get("video_title") or video_result.get("title"),
+        "video_uploader": update.get("video_uploader") or video_result.get("uploader"),
+        "media_path": update.get("media_path") or video_result.get("media_path"),
+        "audio_path": update.get("audio_path") or video_result.get("audio_path"),
+        "audio_duration_seconds": pick("audio_duration_seconds", "duration_seconds"),
+        "audio_sample_rate": pick("audio_sample_rate", "sample_rate"),
+        "audio_channels": pick("audio_channels", "channels"),
+        "audio_file_size_bytes": pick("audio_file_size_bytes", "file_size_bytes"),
     }
 
-    if error:
-        workflow_update["errors"] = (
-            _append_error(
-                state=state,
-                error=error,
-            )
-        )
-    else:
-        workflow_update["errors"] = list(
-            state.get("errors", [])
-        )
-
-    workflow_update["trace"] = _merge_trace(
-        state=state,
-        update=update,
-        agent="video_processing_agent",
-        status=status,
-        message=(
-            error
-            or (
-                "Video processing completed "
-                "successfully."
-            )
-        ),
+    ok = status == "success"
+    summary = (
+        f"\"{extra['video_title']}\" · {extra['audio_duration_seconds'] or 0:.0f}s audio"
+        if ok
+        else ""
     )
 
-    return workflow_update
+    # Agent 1 returns its own "errors" list; merge it with the state's.
+    update = {k: v for k, v in update.items() if k != "errors"}
+
+    return _finish(
+        state, update, agent="video_processing_agent", status=status, error=error,
+        workflow_status="running" if ok else "failed", started=started,
+        success_message="Video processing completed successfully.",
+        summary=summary, extra=extra,
+    )
 
 
 # =============================================================================
 # Agent 2 wrapper
 # =============================================================================
 
-def _run_speech_to_text(
-    state: WorkflowState,
-) -> Dict[str, Any]:
-    """
-    Execute Agent 2 using Agent 1's audio_path.
-    """
+def _run_speech_to_text(state: WorkflowState) -> Dict[str, Any]:
+    started = time.perf_counter()
+    update = speech_to_text_agent(dict(state))
 
-    update = speech_to_text_agent(
-        dict(state)
-    )
+    status = update.get("speech_to_text_status", "failed")
+    error = update.get("speech_to_text_error")
+    transcript = str(update.get("transcript") or "").strip()
+    speech_detected = bool(update.get("speech_detected", bool(transcript)))
 
-    status = update.get(
-        "speech_to_text_status",
-        "failed",
-    )
-
-    error = update.get(
-        "speech_to_text_error"
-    )
-
-    transcript = str(
-        update.get("transcript") or ""
-    ).strip()
-
-    # Preserve Agent 2's own validation result.
-    speech_detected = bool(
-        update.get(
-            "speech_detected",
-            bool(transcript),
-        )
-    )
-
-    successful = (
-        status == "completed"
-        and speech_detected
-        and bool(transcript)
-    )
-
-    if successful:
-        workflow_status = "running"
-        workflow_error = None
-
+    if status == "completed" and speech_detected and transcript:
+        workflow_status, error_out = "running", None
     elif status == "no_speech":
-        workflow_status = "stopped"
-        workflow_error = (
-            error
-            or "No reliable speech was detected."
-        )
-
+        workflow_status, error_out = "stopped", error or "No reliable speech was detected."
     else:
-        workflow_status = "failed"
-        workflow_error = (
-            error
-            or "Speech-to-text processing failed."
-        )
+        workflow_status, error_out = "failed", error or "Speech-to-text processing failed."
 
-    workflow_update: Dict[str, Any] = {
-        **update,
-
-        "speech_detected": speech_detected,
-
-        "current_agent": (
-            "speech_to_text_agent"
-        ),
-
-        "workflow_status": workflow_status,
-
-        "workflow_error": workflow_error,
-    }
-
-    if workflow_error:
-        workflow_update["errors"] = (
-            _append_error(
-                state=state,
-                error=workflow_error,
-            )
-        )
-    else:
-        workflow_update["errors"] = list(
-            state.get("errors", [])
-        )
-
-    workflow_update["trace"] = _merge_trace(
-        state=state,
-        update=update,
-        agent="speech_to_text_agent",
-        status=status,
-        message=(
-            workflow_error
-            or (
-                "Speech-to-text processing "
-                "completed successfully."
-            )
-        ),
+    summary = (
+        f"{len(transcript.split())} words · language {update.get('detected_language')}"
+        if transcript
+        else ""
     )
 
-    return workflow_update
+    return _finish(
+        state, update, agent="speech_to_text_agent", status=status, error=error_out,
+        workflow_status=workflow_status, started=started,
+        success_message="Speech-to-text processing completed successfully.",
+        summary=summary, extra={"speech_detected": speech_detected},
+    )
 
 
 # =============================================================================
 # Agent 3 wrapper
 # =============================================================================
 
-def _run_linguistic_analysis(
-    state: WorkflowState,
-) -> Dict[str, Any]:
-    """
-    Execute Agent 3 using Agent 2's validated transcript.
-    """
+def _run_linguistic_analysis(state: WorkflowState) -> Dict[str, Any]:
+    started = time.perf_counter()
+    update = linguistic_analysis_agent(dict(state))
 
-    update = linguistic_analysis_agent(
-        dict(state)
-    )
+    status = update.get("linguistic_analysis_status", "failed")
+    error = update.get("linguistic_analysis_error")
+    result = update.get("linguistic_analysis") or {}
 
-    status = update.get(
-        "linguistic_analysis_status",
-        "failed",
-    )
-
-    error = update.get(
-        "linguistic_analysis_error"
-    )
-
-    linguistic_result = update.get(
-        "linguistic_analysis",
-        {},
-    )
-
-    if not isinstance(
-        linguistic_result,
-        dict,
-    ):
-        linguistic_result = {}
-
+    # Agent 3 is supporting evidence: if it is skipped or fails, the
+    # workflow continues with audio-only classification.
+    summary = ""
     if status == "completed":
-        workflow_status = "completed"
-        workflow_error = None
-
-    elif status == "skipped":
-        workflow_status = "stopped"
-        workflow_error = (
-            error
-            or "Linguistic analysis was skipped."
+        features = sum(
+            len(result.get(k, []))
+            for k in ("regional_phrases", "idioms", "discourse_features", "accent_indicators")
+        ) + len((result.get("vocabulary_analysis") or {}).get("features", [])) + len(
+            (result.get("grammar_analysis") or {}).get("features", [])
         )
+        signals = result.get("variety_signals") or {}
+        top = next(iter(signals.items()), None)
+        summary = f"{features} features" + (f" · clues point to {top[0]}" if top else " · no regional clues")
+        if result.get("llm_attempt_status") == "failed":
+            summary += " · LLM failed, lexicon only"
 
-    else:
-        workflow_status = "failed"
-        workflow_error = (
-            error
-            or "Linguistic analysis failed."
-        )
-
-    workflow_update: Dict[str, Any] = {
-        **update,
-
-        "linguistic_model_provider": (
-            linguistic_result.get(
-                "model_provider"
-            )
-        ),
-
-        "linguistic_model_name": (
-            linguistic_result.get(
-                "model_name"
-            )
-        ),
-
-        "current_agent": (
-            "linguistic_analysis_agent"
-        ),
-
-        "workflow_status": workflow_status,
-
-        "workflow_error": workflow_error,
-    }
-
-    if workflow_error:
-        workflow_update["errors"] = (
-            _append_error(
-                state=state,
-                error=workflow_error,
-            )
-        )
-    else:
-        workflow_update["errors"] = list(
-            state.get("errors", [])
-        )
-
-    workflow_update["trace"] = _merge_trace(
-        state=state,
-        update=update,
-        agent="linguistic_analysis_agent",
-        status=status,
-        message=(
-            workflow_error
-            or (
-                "Linguistic analysis completed "
-                "successfully."
-            )
-        ),
+    return _finish(
+        state, update, agent="linguistic_analysis_agent", status=status, error=error,
+        workflow_status="running", started=started,
+        success_message="Linguistic analysis completed successfully.",
+        summary=summary,
     )
-
-    return workflow_update
 
 
 # =============================================================================
 # Agent 4 wrapper
 # =============================================================================
 
-def _run_accent_classification(
-    state: WorkflowState,
-) -> Dict[str, Any]:
-    """
-    Execute Agent 4 using Agent 1's audio and Agent 2/3 context.
-    """
+def _run_accent_classification(state: WorkflowState) -> Dict[str, Any]:
+    started = time.perf_counter()
+    update = accent_classification_agent(dict(state))
 
-    update = accent_classification_agent(
-        dict(state)
-    )
+    status = update.get("accent_classification_status", "failed")
+    error = update.get("accent_classification_error")
+    result = update.get("accent_classification") or {}
 
-    status = update.get(
-        "accent_classification_status",
-        "failed",
-    )
-    error = update.get(
-        "accent_classification_error"
-    )
-    classification = update.get(
-        "accent_classification",
-        {},
-    )
-
-    if not isinstance(classification, dict):
-        classification = {}
-
-    previous_status = state.get(
-        "workflow_status"
-    )
-
-    if status != "completed":
-        workflow_status = "failed"
-        workflow_error = (
-            error
-            or "Accent classification failed."
-        )
-    elif previous_status in {"failed", "stopped"}:
-        workflow_status = previous_status
-        workflow_error = state.get(
-            "workflow_error"
-        )
-    else:
-        workflow_status = "completed"
-        workflow_error = None
-
-    workflow_update: Dict[str, Any] = {
-        **update,
-        "accent_classification_status": status,
-        "accent_classification_error": error,
-        "predicted_accent": classification.get(
-            "predicted_accent"
-        ),
-        "accent_confidence": classification.get(
-            "confidence"
-        ),
-        "accent_confidence_level": classification.get(
-            "confidence_level"
-        ),
-        "accent_confidence_is_calibrated": classification.get(
-            "confidence_is_calibrated",
-            False,
-        ),
-        "alternative_accents": (
-            classification.get(
-                "top_predictions",
-                [],
-            )[1:]
-            if isinstance(
-                classification.get(
-                    "top_predictions",
-                    [],
-                ),
-                list,
-            )
-            else []
-        ),
-        "current_agent": "accent_classification_agent",
-        "workflow_status": workflow_status,
-        "workflow_error": workflow_error,
-    }
-
-    if error:
-        workflow_update["errors"] = _append_error(
-            state=state,
-            error=error,
-        )
-    else:
-        workflow_update["errors"] = list(
-            state.get("errors", [])
+    summary = ""
+    if status == "completed":
+        summary = (
+            f"{result.get('predicted_accent_display')} · confidence "
+            f"{(result.get('confidence') or 0):.0%} ({result.get('confidence_level')})"
         )
 
-    workflow_update["trace"] = _merge_trace(
-        state=state,
-        update=update,
-        agent="accent_classification_agent",
-        status=status,
-        message=(
-            error
-            or "Accent classification completed successfully."
-        ),
+    return _finish(
+        state, update, agent="accent_classification_agent", status=status,
+        error=error or (None if status == "completed" else "Accent classification failed."),
+        workflow_status="running" if status == "completed" else "failed",
+        started=started,
+        success_message="Accent classification completed successfully.",
+        summary=summary,
     )
 
-    return workflow_update
+
 # =============================================================================
 # Agent 5 wrapper
 # =============================================================================
 
-def _run_validation(
-    state: WorkflowState,
-) -> Dict[str, Any]:
-    """
-    Execute Agent 5:
-    Validation / Critic Agent.
-    """
+def _run_validation(state: WorkflowState) -> Dict[str, Any]:
+    started = time.perf_counter()
+    update = validation_agent(dict(state))
 
-    update = validation_agent(
-        dict(state)
-    )
+    status = update.get("validation_status", "failed")
+    error = update.get("validation_error")
+    result = update.get("validation_result") or {}
 
-    status = update.get(
-        "validation_status",
-        "failed",
-    )
-
-    error = update.get(
-        "validation_error"
-    )
-
-    validation_result = update.get(
-        "validation_result",
-        {},
-    )
-
-    if not isinstance(
-        validation_result,
-        dict,
-    ):
-        validation_result = {}
-
-    workflow_update: Dict[str, Any] = {
-        **update,
-
-        "final_result_approved":
-            validation_result.get(
-                "approved"
-            ),
-
-        "confidence_adjustment":
-            validation_result.get(
-                "confidence_adjustment"
-            ),
-
-        "evidence_strength":
-            validation_result.get(
-                "evidence_strength"
-            ),
-
-        "current_agent":
-            "validation_agent",
-
-        "workflow_status": (
-            "completed"
-            if status == "completed"
-            else "failed"
-        ),
-
-        "workflow_error":
-            error,
-    }
-
-    if error:
-        workflow_update["errors"] = (
-            _append_error(
-                state=state,
-                error=error,
-            )
-        )
-    else:
-        workflow_update["errors"] = list(
-            state.get("errors", [])
+    summary = ""
+    if status == "completed":
+        summary = (
+            f"{'Approved' if result.get('approved') else 'Not approved'} · "
+            f"{result.get('evidence_strength')} evidence · confidence "
+            f"{(result.get('original_confidence') or 0):.0%} → {(result.get('refined_confidence') or 0):.0%}"
         )
 
-    workflow_update["trace"] = (
-        _merge_trace(
-            state=state,
-            update=update,
-            agent="validation_agent",
-            status=status,
-            message=(
-                error
-                or (
-                    "Validation completed successfully."
-                )
-            ),
-        )
+    return _finish(
+        state, update, agent="validation_agent", status=status, error=error,
+        workflow_status="running" if status == "completed" else "failed",
+        started=started,
+        success_message="Validation completed successfully.",
+        summary=summary,
+        extra={
+            "final_result_approved": result.get("approved"),
+            "confidence_adjustment": result.get("confidence_adjustment"),
+            "evidence_strength": result.get("evidence_strength"),
+        },
     )
 
-    return workflow_update
+
 # =============================================================================
 # Agent 6 wrapper
 # =============================================================================
 
-def _run_reporting(
-    state: WorkflowState,
-) -> Dict[str, Any]:
-    """
-    Execute Agent 6:
-    Final Reporting Agent.
-    """
+def _run_reporting(state: WorkflowState) -> Dict[str, Any]:
+    started = time.perf_counter()
+    update = reporting_agent(dict(state))
 
-    update = reporting_agent(
-        dict(state)
+    status = update.get("reporting_status", "failed")
+    error = update.get("reporting_error")
+    narrative = (update.get("report_data") or {}).get("narrative") or {}
+
+    summary = ""
+    if status == "completed":
+        source = str(narrative.get("source", ""))
+        summary = "Report generated" + (" (template text)" if source.startswith("template") else "")
+
+    return _finish(
+        state, update, agent="reporting_agent", status=status, error=error,
+        workflow_status="completed" if status == "completed" else "failed",
+        started=started,
+        success_message="Final report generated successfully.",
+        summary=summary,
+        extra={"finished_at": _now()},
     )
 
-    status = update.get(
-        "reporting_status",
-        "failed",
-    )
 
-    error = update.get(
-        "reporting_error"
-    )
-
-    report = update.get(
-        "final_report",
-        "",
-    )
-
-    workflow_update: Dict[str, Any] = {
-        **update,
-
-        "final_report":
-            report,
-
-        "reporting_status":
-            status,
-
-        "reporting_error":
-            error,
-
-        "current_agent":
-            "reporting_agent",
-
-        "workflow_status": (
-            "completed"
-            if status == "completed"
-            else "failed"
-        ),
-
-        "workflow_error":
-            error,
-    }
-
-    if error:
-
-        workflow_update["errors"] = (
-            _append_error(
-                state=state,
-                error=error,
-            )
-        )
-
-    else:
-
-        workflow_update["errors"] = list(
-            state.get("errors", [])
-        )
-
-    workflow_update["trace"] = (
-        _merge_trace(
-            state=state,
-            update=update,
-            agent="reporting_agent",
-            status=status,
-            message=(
-                error
-                or (
-                    "Final report generated successfully."
-                )
-            ),
-        )
-    )
-
-    return workflow_update
 # =============================================================================
 # Routing
 # =============================================================================
 
-def _route_after_video(
-    state: WorkflowState,
-) -> str:
-    """
-    Continue only when Agent 1 produced a valid audio path.
-    """
-
-    status = state.get(
-        "video_processing_status"
-    )
-
-    audio_path = state.get(
-        "audio_path"
-    )
-
-    if (
-        status == "success"
-        and audio_path
-    ):
+def _route_after_video(state: WorkflowState) -> str:
+    if state.get("video_processing_status") == "success" and state.get("audio_path"):
         return "continue"
-
     return "stop"
 
 
-def _route_after_speech_to_text(
-    state: WorkflowState,
-) -> str:
-    """
-    Continue only when Agent 2 produced reliable speech.
-    """
-
-    status = state.get(
-        "speech_to_text_status"
-    )
-
-    speech_detected = state.get(
-        "speech_detected",
-        False,
-    )
-
-    transcript = str(
-        state.get("transcript") or ""
-    ).strip()
-
+def _route_after_speech_to_text(state: WorkflowState) -> str:
+    transcript = str(state.get("transcript") or "").strip()
     if (
-        status == "completed"
-        and speech_detected is True
+        state.get("speech_to_text_status") == "completed"
+        and state.get("speech_detected") is True
         and transcript
     ):
         return "continue"
-
     return "stop"
 
-def _route_after_accent(
-    state: WorkflowState,
-) -> str:
-    """
-    Continue only if Agent 4 completed.
-    """
 
-    status = state.get(
-        "accent_classification_status"
-    )
+def _route_after_accent(state: WorkflowState) -> str:
+    return "continue" if state.get("accent_classification_status") == "completed" else "stop"
 
-    if status == "completed":
-        return "continue"
 
-    return "stop"
-def _route_after_validation(
-    state: WorkflowState,
-) -> str:
-    """
-    Continue only if Agent 5 succeeded.
-    """
+def _route_after_validation(state: WorkflowState) -> str:
+    return "continue" if state.get("validation_status") == "completed" else "stop"
 
-    status = state.get(
-        "validation_status"
-    )
 
-    if status == "completed":
-        return "continue"
-
-    return "stop"
 # =============================================================================
 # Workflow construction
 # =============================================================================
 
 def build_workflow():
     """
-    Build the workflow for Agents 1, 2, 3, 4, and 5.
+    START → video_processing → speech_to_text → linguistic_analysis
+          → accent_classification → validation → reporting → END
 
-    Flow:
-
-START
-  │
-  ▼
-video_processing
-  │
-  ▼
-speech_to_text
-  │
-  ▼
-linguistic_analysis
-  │
-  ▼
-accent_classification
-  │
-  ▼
-validation
-  │
-  ▼
-reporting
-  │
-  ▼
-END
+    Stops early when there is no audio, no speech, no classification or
+    validation fails. Linguistic analysis never stops the workflow (it is
+    supporting evidence).
     """
 
-    graph = StateGraph(
-        WorkflowState
-    )
+    graph = StateGraph(WorkflowState)
 
-    graph.add_node(
-        "video_processing",
-        _run_video_processing,
-    )
+    graph.add_node("video_processing", _run_video_processing)
+    graph.add_node("speech_to_text", _run_speech_to_text)
+    graph.add_node("linguistic_analysis", _run_linguistic_analysis)
+    graph.add_node("accent_classification", _run_accent_classification)
+    graph.add_node("validation", _run_validation)
+    graph.add_node("reporting", _run_reporting)
 
-    graph.add_node(
-        "speech_to_text",
-        _run_speech_to_text,
-    )
-
-    graph.add_node(
-        "linguistic_analysis",
-        _run_linguistic_analysis,
-    )
-
-    graph.add_node(
-        "accent_classification",
-        _run_accent_classification,
-    )
-    graph.add_node(
-    "validation",
-    _run_validation,
-    )
-
-    graph.add_node(
-    "reporting",
-    _run_reporting,
-    )
-
-    graph.add_edge(
-        START,
-        "video_processing",
-    )
-
+    graph.add_edge(START, "video_processing")
     graph.add_conditional_edges(
-        "video_processing",
-        _route_after_video,
-        {
-            "continue": "speech_to_text",
-            "stop": END,
-        },
+        "video_processing", _route_after_video,
+        {"continue": "speech_to_text", "stop": END},
     )
-
     graph.add_conditional_edges(
-        "speech_to_text",
-        _route_after_speech_to_text,
-        {
-            "continue": (
-                "linguistic_analysis"
-            ),
-            "stop": END,
-        },
+        "speech_to_text", _route_after_speech_to_text,
+        {"continue": "linguistic_analysis", "stop": END},
     )
-
-    graph.add_edge(
-        "linguistic_analysis",
-        "accent_classification",
-    )
-
+    graph.add_edge("linguistic_analysis", "accent_classification")
     graph.add_conditional_edges(
-    "accent_classification",
-    _route_after_accent,
-    {
-        "continue": "validation",
-        "stop": END,
-    },
+        "accent_classification", _route_after_accent,
+        {"continue": "validation", "stop": END},
     )
-
     graph.add_conditional_edges(
-    "validation",
-    _route_after_validation,
-    {
-        "continue":
-            "reporting",
-
-        "stop":
-            END,
-    },
+        "validation", _route_after_validation,
+        {"continue": "reporting", "stop": END},
     )
-
-    graph.add_edge(
-    "reporting",
-    END,
-    )
+    graph.add_edge("reporting", END)
 
     return graph.compile()
 
@@ -984,29 +399,58 @@ workflow = build_workflow()
 
 
 # =============================================================================
-# Public workflow runner
+# Public runners
 # =============================================================================
 
-def run_workflow(
-    video_url: str,
-    run_id: Optional[str] = None,
-) -> WorkflowState:
-    """
-    Run Agents 1, 2, 3, and 4 for a public video/media URL.
-    """
-
-    initial_state: WorkflowState = {
+def _initial_state(video_url: str, run_id: Optional[str]) -> WorkflowState:
+    state: WorkflowState = {
         "video_url": video_url,
         "workflow_status": "running",
         "workflow_error": None,
         "errors": [],
         "trace": [],
+        "agent_outputs": {},
+        "started_at": _now(),
     }
-
     if run_id:
-        initial_state["run_id"] = run_id
+        state["run_id"] = run_id
+    return state
 
-    return workflow.invoke(
-        initial_state
-    )
 
+def stream_workflow(
+    video_url: str,
+    run_id: Optional[str] = None,
+) -> Iterator[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
+    """
+    Run the workflow and yield (node_name, node_update, full_state_so_far)
+    after each agent finishes. Used by the Streamlit live trace.
+    """
+
+    state: Dict[str, Any] = dict(_initial_state(video_url, run_id))
+
+    for chunk in workflow.stream(state, stream_mode="updates"):
+        for node, update in chunk.items():
+            if not isinstance(update, dict):
+                continue
+            state.update(update)
+            yield node, update, state
+
+
+def run_workflow(
+    video_url: str,
+    run_id: Optional[str] = None,
+    on_step: Optional[Callable[[str, Dict[str, Any], Dict[str, Any]], None]] = None,
+) -> WorkflowState:
+    """Run all six agents for a public video URL and return the final state."""
+
+    state: Dict[str, Any] = {}
+    for node, update, state in stream_workflow(video_url, run_id):
+        if on_step:
+            on_step(node, update, state)
+
+    if state.get("workflow_status") == "running":
+        # Stopped early by a routing decision without an explicit failure.
+        state["workflow_status"] = "stopped"
+
+    state.setdefault("finished_at", _now())
+    return state  # type: ignore[return-value]
