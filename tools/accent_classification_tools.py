@@ -23,9 +23,11 @@ import numpy as np
 
 from config.settings import (
     ACCENT_MAX_SEGMENTS,
+    ACCENT_MODEL_BIAS,
     ACCENT_MODEL_DEVICE,
     ACCENT_MODEL_PATH,
     ACCENT_MODEL_SAVEDIR,
+    ACCENT_PRIOR_CORRECTION,
     ACCENT_SEGMENT_SECONDS,
     ACCENT_SOFTMAX_SCALE,
     NORMALIZED_SAMPLE_RATE,
@@ -174,6 +176,15 @@ def cosine_to_probabilities(cosines: np.ndarray, scale: float = ACCENT_SOFTMAX_S
     return exp / exp.sum(axis=-1, keepdims=True)
 
 
+def apply_prior_correction(cosines: np.ndarray, labels: Sequence[str]) -> np.ndarray:
+    """Subtract the per-accent bias (only when ACCENT_PRIOR_CORRECTION > 0)."""
+
+    if ACCENT_PRIOR_CORRECTION <= 0:
+        return cosines
+    bias = np.array([ACCENT_MODEL_BIAS.get(label, 0.0) for label in labels], dtype=np.float32)
+    return cosines - ACCENT_PRIOR_CORRECTION * bias
+
+
 def _classify(classifier, waveforms: List[np.ndarray]) -> np.ndarray:
     """Return cosine scores, shape (batch, n_accents)."""
 
@@ -228,7 +239,7 @@ def predict_accent(
     overall_audio = speech[:max_samples]
 
     cosines = _classify(classifier, [overall_audio])[0]
-    probabilities = cosine_to_probabilities(cosines)
+    probabilities = cosine_to_probabilities(apply_prior_correction(cosines, labels))
 
     order = np.argsort(-probabilities)
     predictions = [
@@ -255,7 +266,7 @@ def predict_accent(
 
     if windows:
         window_cosines = _classify(classifier, windows)
-        window_probs = cosine_to_probabilities(window_cosines)
+        window_probs = cosine_to_probabilities(apply_prior_correction(window_cosines, labels))
         votes: Dict[str, int] = {}
         segment_rows = []
         for index, row in enumerate(window_probs):
@@ -297,6 +308,7 @@ def predict_accent(
         "seconds_classified": round(len(overall_audio) / NORMALIZED_SAMPLE_RATE, 2),
         "segment_analysis": segment_analysis,
         "softmax_scale": ACCENT_SOFTMAX_SCALE,
+        "prior_correction": ACCENT_PRIOR_CORRECTION,
     }
 
 

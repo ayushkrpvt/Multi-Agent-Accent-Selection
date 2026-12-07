@@ -303,6 +303,27 @@ OLLAMA_NUM_CTX = int(
     )
 )
 
+# Maximum tokens Ollama may generate per reply. Stops small models that
+# get stuck repeating the same words (it happened with llama3.2 on some
+# transcripts and caused 3-minute timeouts).
+OLLAMA_NUM_PREDICT = int(
+    os.getenv(
+        "OLLAMA_NUM_PREDICT",
+        "1800",
+    )
+)
+
+# Penalises repeated tokens (1.0 = off).
+OLLAMA_REPEAT_PENALTY = float(
+    os.getenv(
+        "OLLAMA_REPEAT_PENALTY",
+        "1.15",
+    )
+)
+
+# Longest text value allowed in any JSON field (characters).
+OLLAMA_MAX_FIELD_CHARS = 400
+
 # How many times an agent re-asks Ollama when the reply does not match
 # its schema. Each retry tells the model what was wrong.
 OLLAMA_MAX_RETRIES = int(
@@ -507,6 +528,36 @@ ACCENT_SOFTMAX_SCALE = float(
         "10",
     )
 )
+
+# Optional prior (bias) correction. The model was trained on imbalanced
+# Common Voice data and over-predicts US and England. When > 0, Agent 4
+# subtracts strength * ACCENT_MODEL_BIAS from the cosine scores.
+# Measured on 33 YouTube clips (evaluation/): strength 0.5-1.0 improved
+# top-1 from 9/33 to 11/33 and top-3 from 18/33 to 22/33 - a small gain,
+# so it is OFF by default. Try 0.5 to experiment.
+ACCENT_PRIOR_CORRECTION = float(
+    os.getenv(
+        "ACCENT_PRIOR_CORRECTION",
+        "0.0",
+    )
+)
+
+# Mean cosine score per accent on a balanced set of 33 clips
+# (python -m evaluation.prior_correction_cv).
+ACCENT_MODEL_BIAS: Dict[str, float] = {
+    "african": 0.1372, "australia": 0.3065, "bermuda": 0.1140, "canada": 0.2304,
+    "england": 0.4719, "hongkong": 0.2265, "indian": 0.2490, "ireland": 0.1659,
+    "malaysia": 0.1224, "newzealand": 0.1411, "philippines": 0.1726,
+    "scotland": 0.2331, "singapore": 0.2207, "southatlandtic": 0.1715,
+    "us": 0.4070, "wales": 0.2593,
+}
+
+# Accents the model recognised reliably in our evaluation. Other accents
+# were mostly labelled as England or US.
+ACCENT_RELIABLE_LABELS: Set[str] = {"us", "england", "indian", "australia", "scotland"}
+
+# Labels the model over-predicts for other accents.
+ACCENT_OVERPREDICTED_LABELS: Set[str] = {"us", "england"}
 
 # Segment-level analysis: the speech is cut into windows of this length
 # and each window is classified separately to measure consistency.

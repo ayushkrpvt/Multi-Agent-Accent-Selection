@@ -72,6 +72,9 @@ class AccentClassificationResult(BaseModel):
 
     segment_analysis: Dict[str, Any] = Field(default_factory=dict)
 
+    # Raw cosine score for every accent label (audio model).
+    all_audio_scores: Dict[str, float] = Field(default_factory=dict)
+
     linguistic_evidence_used: bool = False
 
     linguistic_changed_ranking: bool = False

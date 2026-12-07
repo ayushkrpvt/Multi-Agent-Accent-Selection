@@ -31,7 +31,10 @@ from pydantic import BaseModel, ValidationError
 
 from config.settings import (
     OLLAMA_BASE_URL,
+    OLLAMA_MAX_FIELD_CHARS,
     OLLAMA_MAX_RETRIES,
+    OLLAMA_NUM_PREDICT,
+    OLLAMA_REPEAT_PENALTY,
     OLLAMA_MODEL_NAME,
     OLLAMA_NUM_CTX,
     OLLAMA_REQUEST_TIMEOUT_SECONDS,
@@ -47,17 +50,41 @@ class OllamaStructuredOutputError(RuntimeError):
     """Raised when Ollama cannot produce output matching the schema."""
 
 
-@lru_cache(maxsize=1)
-def get_local_llm() -> ChatOllama:
+@lru_cache(maxsize=4)
+def get_local_llm(temperature: float = OLLAMA_TEMPERATURE) -> ChatOllama:
     return ChatOllama(
         model=OLLAMA_MODEL_NAME,
         base_url=OLLAMA_BASE_URL,
-        temperature=OLLAMA_TEMPERATURE,
+        temperature=temperature,
         num_ctx=OLLAMA_NUM_CTX,
+        num_predict=OLLAMA_NUM_PREDICT,
+        repeat_penalty=OLLAMA_REPEAT_PENALTY,
         client_kwargs={
             "timeout": OLLAMA_REQUEST_TIMEOUT_SECONDS,
         },
     )
+
+
+def constrained_schema(schema: Type[BaseModel]) -> Dict[str, Any]:
+    """
+    JSON schema for Ollama's `format`, with a maxLength on every free-text
+    string so the model cannot loop inside one field forever.
+    """
+
+    json_schema = schema.model_json_schema()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "string" and "enum" not in node and "const" not in node:
+                node.setdefault("maxLength", OLLAMA_MAX_FIELD_CHARS)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(json_schema)
+    return json_schema
 
 
 def response_text(response: Any) -> str:
@@ -153,7 +180,7 @@ def invoke_structured(
         OllamaStructuredOutputError when every attempt fails.
     """
 
-    llm = get_local_llm().bind(format=schema.model_json_schema())
+    format_schema = constrained_schema(schema)
 
     messages: List[BaseMessage] = [
         SystemMessage(content=system_prompt),
@@ -163,6 +190,10 @@ def invoke_structured(
     last_error = "unknown error"
 
     for attempt in range(max_retries + 1):
+        # Retries use a slightly higher temperature so the model does not
+        # repeat exactly the same failing answer.
+        temperature = OLLAMA_TEMPERATURE if attempt == 0 else 0.4
+        llm = get_local_llm(temperature).bind(format=format_schema)
         try:
             response = llm.invoke(messages)
         except Exception as exc:

@@ -170,3 +170,5 @@ tmp/
 
 langgraph.db
 checkpoints/
+# Accent evaluation audio cache
+evaluation/cache/

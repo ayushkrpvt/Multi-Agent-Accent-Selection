@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from config.settings import (
+    ACCENT_OVERPREDICTED_LABELS,
+    ACCENT_RELIABLE_LABELS,
     ACCENT_TO_VARIETY,
     AUDIO_EVIDENCE_WEIGHT,
     LINGUISTIC_EVIDENCE_WEIGHT,
@@ -157,6 +159,19 @@ def accent_classification_agent(state: Dict[str, Any]) -> Dict[str, Any]:
                 "No usable linguistic clues; the prediction is based on audio only."
             )
 
+        if predicted in ACCENT_OVERPREDICTED_LABELS:
+            alternatives = ", ".join(accent_display_name(l) for l in ranked[1:3])
+            limitations.append(
+                f"In testing, this model often labelled other accents (e.g. Canadian, Welsh, "
+                f"Irish, Bermudian) as {accent_display_name(predicted)}; consider the "
+                f"alternatives ({alternatives})."
+            )
+        elif predicted not in ACCENT_RELIABLE_LABELS:
+            limitations.append(
+                f"{accent_display_name(predicted)} is an accent the model recognised less "
+                "reliably in testing; treat the prediction with caution."
+            )
+
         changed = predicted != prediction["predicted_accent"]
         if changed:
             limitations.append(
@@ -187,6 +202,7 @@ def accent_classification_agent(state: Dict[str, Any]) -> Dict[str, Any]:
             seconds_classified=prediction["seconds_classified"],
             speech_segments_used=prediction["speech_segments_used"],
             segment_analysis=prediction["segment_analysis"],
+            all_audio_scores=prediction["all_scores"],
             linguistic_evidence_used=bool(support),
             linguistic_changed_ranking=changed,
             evidence_weights=(

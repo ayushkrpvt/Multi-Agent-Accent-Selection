@@ -52,6 +52,10 @@ print(state["predicted_accent"], state["final_result_approved"])
 print(state["final_report"])
 ```
 
+## Accent evaluation (all 16 model accents)
+
+`evaluation/README.md` lists **33 YouTube test clips covering all 16 accents** the SpeechBrain model can output, with the results. In short: England, US, Indian, Australian and Scottish are recognised reliably. Most other accents are labelled England or US, with the correct accent often in the top 3. This is a limitation of the model itself (SpeechBrain's own `classify_file` scores the same). Re-run with `python -m evaluation.evaluate_accents`.
+
 ## Tests
 
 ```bash
@@ -76,6 +80,8 @@ Offline tests (no Ollama, YouTube or models needed): Agent 3 repair and groundin
 | `OLLAMA_NUM_CTX` | 8192 | Context window (tokens) |
 | `MAXIMUM_LINGUISTIC_LLM_WORDS` | 900 | Transcript words sent to the LLM |
 | `ACCENT_SOFTMAX_SCALE` | 10 | Cosine → confidence conversion |
+| `ACCENT_PRIOR_CORRECTION` | 0.0 | Optional bias correction for the model's US/England preference (try 0.5) |
+| `OLLAMA_NUM_PREDICT` / `OLLAMA_REPEAT_PENALTY` | 1800 / 1.15 | Stop small models getting stuck repeating text |
 | `AUDIO_EVIDENCE_WEIGHT` / `LINGUISTIC_EVIDENCE_WEIGHT` | 0.8 / 0.2 | Evidence combination in Agent 4 |
 | `MINIMUM_ACCENT_CONFIDENCE` | 0.60 | Refined confidence needed for approval |
 | `MINIMUM_ACCENT_SCORE_MARGIN` | 0.15 | Margin over the runner-up |
@@ -100,4 +106,5 @@ tools/session_store.py     Recent sessions
 prompts/                   Prompts for Agents 3, 5, 6
 schemas/                   Pydantic schemas
 tests/                     Offline tests
+evaluation/                Accent test videos, evaluation script, results
 ```
